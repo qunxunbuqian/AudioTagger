@@ -24,8 +24,8 @@ data class BilibiliAudioSource(
 object BilibiliAudioClient {
 
     private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     private const val API_TIMEOUT_MS = 20_000
     private const val DOWNLOAD_TIMEOUT_MS = 60_000
     private const val MAX_AUDIO_BYTES = 512L * 1024L * 1024L
@@ -39,7 +39,7 @@ object BilibiliAudioClient {
         runCatching {
             val video = BilibiliCoverClient.fetch(input).getOrElse { throw it }
             if (video.cid <= 0L) error("这个视频没有可下载的音频分P")
-            val referer = "https://www.bilibili.com/video/${video.bvid}"
+            val referer = "https://www.bilibili.com/video/${video.bvid}?p=${video.page}"
             val cookie = fetchBuvidCookie()
             val audio = fetchAudioStream(video.bvid, video.cid, cookie)
             BilibiliAudioSource(

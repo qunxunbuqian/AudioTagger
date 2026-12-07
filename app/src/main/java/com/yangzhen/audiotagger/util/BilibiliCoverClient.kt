@@ -14,6 +14,7 @@ data class BilibiliCover(
     val bvid: String,
     val coverUrl: String,
     val cid: Long = 0,
+    val page: Int = 1,
     val duration: Int = 0,
 )
 
@@ -31,6 +32,7 @@ object BilibiliCoverClient {
         val bvid: String,
         val picUrl: String,
         val cid: Long,
+        val page: Int,
         val duration: Int,
     )
 
@@ -50,6 +52,7 @@ object BilibiliCoverClient {
                 bvid = info.bvid,
                 coverUrl = info.picUrl,
                 cid = info.cid,
+                page = info.page,
                 duration = info.duration,
             )
         }
@@ -59,13 +62,22 @@ object BilibiliCoverClient {
         if (ref !is BilibiliVideoRef.ShortLink) return ref
         val finalUrl = resolveShortLink(ref.url)
         return when (val resolved = BilibiliLinkParser.parse(finalUrl)) {
-            is BilibiliVideoRef.Bv -> resolved
-            is BilibiliVideoRef.Av -> resolved
+            is BilibiliVideoRef.Bv -> resolved.copy(
+                page = resolved.page.takeIf { it > 1 } ?: ref.page,
+            )
+            is BilibiliVideoRef.Av -> resolved.copy(
+                page = resolved.page.takeIf { it > 1 } ?: ref.page,
+            )
             else -> error("短链接没有跳转到 B 站视频")
         }
     }
 
     private fun fetchVideoInfo(ref: BilibiliVideoRef): VideoInfo {
+        val pageNumber = when (ref) {
+            is BilibiliVideoRef.Bv -> ref.page
+            is BilibiliVideoRef.Av -> ref.page
+            is BilibiliVideoRef.ShortLink -> 1
+        }.coerceAtLeast(1)
         val query = when (ref) {
             is BilibiliVideoRef.Bv -> "bvid=${URLEncoder.encode(ref.bvid, "UTF-8")}"
             is BilibiliVideoRef.Av -> "aid=${ref.aid}"
@@ -84,19 +96,35 @@ object BilibiliCoverClient {
         val bvid = data.optString("bvid").ifBlank {
             (ref as? BilibiliVideoRef.Bv)?.bvid.orEmpty()
         }
-        val title = data.optString("title").ifBlank { "未命名视频" }
-        val cid = data.optLong("cid", 0L).takeIf { it > 0L }
-            ?: data.optJSONArray("pages")
-                ?.optJSONObject(0)
-                ?.optLong("cid", 0L)
-                ?.takeIf { it > 0L }
+        val pages = data.optJSONArray("pages")
+        val pageCount = pages?.length() ?: 0
+        if (pageNumber > 1 && pageNumber > pageCount) {
+            error(
+                if (pageCount > 0) {
+                    "这个视频只有 $pageCount 集，没有第 $pageNumber 集"
+                } else {
+                    "这个视频没有分集信息，无法下载第 $pageNumber 集"
+                }
+            )
+        }
+        val selectedPage = pages?.optJSONObject(pageNumber - 1)
+        val partTitle = selectedPage?.optString("part").orEmpty().trim()
+        val title = if (pageCount > 1 && partTitle.isNotBlank()) {
+            partTitle
+        } else {
+            data.optString("title").ifBlank { "未命名视频" }
+        }
+        val cid = selectedPage?.optLong("cid", 0L)?.takeIf { it > 0L }
+            ?: data.optLong("cid", 0L).takeIf { it > 0L }
             ?: 0L
-        val duration = data.optInt("duration", 0)
+        val duration = selectedPage?.optInt("duration", 0)?.takeIf { it > 0 }
+            ?: data.optInt("duration", 0)
         return VideoInfo(
             title = title,
             bvid = bvid,
             picUrl = normalizeHttps(pic),
             cid = cid,
+            page = pageNumber,
             duration = duration,
         )
     }

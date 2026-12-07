@@ -151,6 +151,7 @@ fun TaggerApp(viewModel: TaggerViewModel) {
                         pendingCoverGroup = key
                         coverLauncher.launch("image/*")
                     },
+                    onClearGroupCover = { key -> viewModel.clearGroupCover(key) },
                     onSetGroupBilibiliCover = { key, bytes ->
                         viewModel.setGroupBilibiliCover(key, bytes)
                     },

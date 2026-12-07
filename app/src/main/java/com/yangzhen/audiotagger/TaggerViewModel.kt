@@ -84,6 +84,7 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
                 permissionGranted = hasAllFilesAccess(),
                 lastRootPath = prefs.getString("last_root", null),
                 folderMappings = readFolderMappings(),
+                writeAlbum = prefs.getBoolean("write_album", true),
             )
         }
         viewModelScope.launch {
@@ -274,23 +275,25 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
                 initialAlbumExplicit = savedAlbum != null,
             )
 
-            val persistedCover = File(coverDir, StorageUtils.sha1(key) + ".jpg")
-            if (persistedCover.isFile) {
-                runCatching { persistedCover.readBytes() }.getOrNull()?.let { bytes ->
-                    group.cover = bytes
-                    group.coverSource = CoverSource.PICKED
-                }
-            } else {
-                val commonFolder = StorageUtils.commonAncestor(items.map { it.file })
-                val allowRootCover = commonFolder == root &&
-                    grouped.size == 1 &&
-                    !FilenameParser.isGenericFolder(root.name)
-                if (commonFolder != null && (commonFolder != root || allowRootCover)) {
-                    val coverFile = StorageUtils.findCover(commonFolder)
-                    if (coverFile != null) {
-                        CoverProcessor.loadFromFile(coverFile).getOrNull()?.let { bytes ->
-                            group.cover = bytes
-                            group.coverSource = CoverSource.AUTO
+            val persistedCover = groupCoverFile(key)
+            if (!isCoverCleared(root, key)) {
+                if (persistedCover.isFile) {
+                    runCatching { persistedCover.readBytes() }.getOrNull()?.let { bytes ->
+                        group.cover = bytes
+                        group.coverSource = CoverSource.PICKED
+                    }
+                } else {
+                    val commonFolder = StorageUtils.commonAncestor(items.map { it.file })
+                    val allowRootCover = commonFolder == root &&
+                        grouped.size == 1 &&
+                        !FilenameParser.isGenericFolder(root.name)
+                    if (commonFolder != null && (commonFolder != root || allowRootCover)) {
+                        val coverFile = StorageUtils.findCover(commonFolder)
+                        if (coverFile != null) {
+                            CoverProcessor.loadFromFile(coverFile).getOrNull()?.let { bytes ->
+                                group.cover = bytes
+                                group.coverSource = CoverSource.AUTO
+                            }
                         }
                     }
                 }
@@ -402,7 +405,10 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadCoverForNewGroup(group: ArtistGroup, trackFile: File) {
-        val persistedCover = File(coverDir, StorageUtils.sha1(group.key) + ".jpg")
+        val root = _ui.value.root
+        if (root != null && isCoverCleared(root, group.key)) return
+
+        val persistedCover = groupCoverFile(group.key)
         if (persistedCover.isFile) {
             runCatching { persistedCover.readBytes() }.getOrNull()?.let { bytes ->
                 group.cover = bytes
@@ -412,7 +418,6 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val parent = trackFile.parentFile ?: return
-        val root = _ui.value.root
         if (root != null && parent == root) return
         if (FilenameParser.isGenericFolder(parent.name)) return
         val coverFile = StorageUtils.findCover(parent) ?: return
@@ -424,6 +429,15 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun trackCoverFile(file: File): File =
         File(coverDir, "track_" + StorageUtils.sha1(file.absolutePath) + ".jpg")
+
+    private fun groupCoverFile(groupKey: String): File =
+        File(coverDir, StorageUtils.sha1(groupKey) + ".jpg")
+
+    private fun coverClearedKey(root: File, groupKey: String): String =
+        "cover_cleared:${root.absolutePath}:$groupKey"
+
+    private fun isCoverCleared(root: File, groupKey: String): Boolean =
+        prefs.getBoolean(coverClearedKey(root, groupKey), false)
 
     private fun loadTrackCover(track: Track) {
         val persisted = trackCoverFile(track.file)
@@ -714,12 +728,15 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
             result.onSuccess { bytes ->
                 val saved = withContext(Dispatchers.IO) {
                     runCatching {
-                        File(coverDir, StorageUtils.sha1(groupKey) + ".jpg").writeBytes(bytes)
+                        groupCoverFile(groupKey).writeBytes(bytes)
                     }.isSuccess
                 }
                 _ui.value.groups.firstOrNull { it.key == groupKey }?.let { group ->
                     group.cover = bytes
                     group.coverSource = CoverSource.PICKED
+                    _ui.value.root?.let { root ->
+                        prefs.edit().remove(coverClearedKey(root, groupKey)).apply()
+                    }
                 }
                 postMessage(
                     if (saved) {
@@ -738,11 +755,14 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value.groups.firstOrNull { it.key == groupKey }?.let { group ->
             group.cover = jpeg
             group.coverSource = CoverSource.BILIBILI
+            _ui.value.root?.let { root ->
+                prefs.edit().remove(coverClearedKey(root, groupKey)).apply()
+            }
         }
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
-                    File(coverDir, StorageUtils.sha1(groupKey) + ".jpg").writeBytes(jpeg)
+                    groupCoverFile(groupKey).writeBytes(jpeg)
                 }.isSuccess
             }
             postMessage(
@@ -752,6 +772,21 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
                     "B站封面已应用，但缓存保存失败"
                 }
             )
+        }
+    }
+
+    fun clearGroupCover(groupKey: String) {
+        val group = _ui.value.groups.firstOrNull { it.key == groupKey } ?: return
+        group.cover = null
+        group.coverSource = null
+        _ui.value.root?.let { root ->
+            prefs.edit().putBoolean(coverClearedKey(root, groupKey), true).apply()
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { groupCoverFile(groupKey).delete() }
+            }
+            postMessage("已清除本组封面选择；写入时不会改动音频原有封面")
         }
     }
 
@@ -781,7 +816,7 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) {
                 runCatching { trackCoverFile(file).delete() }
             }
-            postMessage("已清除单曲封面")
+            postMessage("已清除单曲封面；写入时不会改动音频原有封面")
         }
     }
 
@@ -790,6 +825,7 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setWriteAlbum(enabled: Boolean) {
+        prefs.edit().putBoolean("write_album", enabled).apply()
         _ui.update { it.copy(writeAlbum = enabled) }
     }
 
@@ -851,6 +887,7 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
         withContext(Dispatchers.IO) {
             runCatching {
                 val root = _ui.value.root ?: error("请先选择音乐文件夹")
+                val writeAlbum = _ui.value.writeAlbum
                 val artist = request.artist.trim()
                 if (artist.isBlank()) error("请填写歌手名")
                 val source = BilibiliAudioClient.fetch(request.input).getOrElse { throw it }
@@ -874,7 +911,7 @@ class TaggerViewModel(application: Application) : AndroidViewModel(application) 
                         title = title,
                         coverJpeg = source.coverJpeg,
                         writeTitle = true,
-                        writeAlbum = true,
+                        writeAlbum = writeAlbum,
                         skipIfDone = false,
                         validator = AudioValidator::validate,
                         audioOnly = true,

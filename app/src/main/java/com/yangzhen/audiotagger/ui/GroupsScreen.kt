@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -88,6 +89,7 @@ import com.yangzhen.audiotagger.TrackWriteState
 import com.yangzhen.audiotagger.UiState
 import com.yangzhen.audiotagger.WriteRecord
 import com.yangzhen.audiotagger.util.AudioFileName
+import com.yangzhen.audiotagger.util.AudioSearch
 import com.yangzhen.audiotagger.util.BilibiliCover
 import com.yangzhen.audiotagger.util.BilibiliCoverClient
 import com.yangzhen.audiotagger.util.FilenameParser
@@ -105,6 +107,7 @@ fun GroupsScreen(
     onChangeFolder: () -> Unit,
     onRescan: () -> Unit,
     onPickCover: (String) -> Unit,
+    onClearGroupCover: (String) -> Unit,
     onSetGroupBilibiliCover: (String, ByteArray) -> Unit,
     onRenameGroup: (String, String) -> Unit,
     onRenameGroupFiles: (String) -> Unit,
@@ -127,13 +130,17 @@ fun GroupsScreen(
     onImportBilibiliAudio: suspend (BilibiliImportRequest) -> Result<File>,
 ) {
     var songGroup by remember { mutableStateOf<ArtistGroup?>(null) }
+    var songSearch by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<ArtistGroup?>(null) }
     var fileRenameTarget by remember { mutableStateOf<ArtistGroup?>(null) }
     var groupBilibiliTarget by remember { mutableStateOf<ArtistGroup?>(null) }
+    var clearCoverTarget by remember { mutableStateOf<ArtistGroup?>(null) }
     var albumTarget by remember { mutableStateOf<ArtistGroup?>(null) }
     var showBatchAlbum by remember { mutableStateOf(false) }
     var showImportAudio by remember { mutableStateOf(false) }
     var showFolderMemory by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleGroups = ui.groups.filter { group -> matchesGroupSearch(group, searchQuery) }
     val writeStates = remember(ui.writeStates, ui.writeHistory) {
         mergeWriteStates(ui.writeStates, ui.writeHistory)
     }
@@ -176,6 +183,17 @@ fun GroupsScreen(
             item(key = "header") {
                 HeaderCard(ui = ui, onChangeFolder = onChangeFolder)
             }
+            item(key = "search") {
+                SearchCard(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    groupCount = visibleGroups.size,
+                    trackCount = visibleGroups.sumOf { group ->
+                        group.tracks.count { matchesTrackSearch(group, it, searchQuery) }
+                    },
+                    hasQuery = searchQuery.isNotBlank(),
+                )
+            }
             item(key = "options") {
                 OptionsCard(
                     ui = ui,
@@ -198,17 +216,34 @@ fun GroupsScreen(
                 item(key = "empty") {
                     EmptyState(onChangeFolder = onChangeFolder)
                 }
+            } else if (visibleGroups.isEmpty()) {
+                item(key = "empty-search") {
+                    Text(
+                        "没有找到匹配的歌手或歌曲，换个关键词试试。",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
-            items(ui.groups, key = { it.key }) { group ->
+            items(visibleGroups, key = { it.key }) { group ->
                 GroupCard(
                     group = group,
                     onPickCover = { onPickCover(group.key) },
+                    onClearCover = { clearCoverTarget = group },
                     onPickBilibiliCover = { groupBilibiliTarget = group },
                     onRename = { renameTarget = group },
                     onRenameFiles = { fileRenameTarget = group },
                     onEditAlbum = { albumTarget = group },
-                    onShowSongs = { songGroup = group },
+                    onShowSongs = {
+                        songSearch = searchQuery.trim()
+                        songGroup = group
+                    },
                     onManageFolders = { showFolderMemory = true },
+                    searchQuery = searchQuery,
                     writeStates = writeStates,
                 )
             }
@@ -225,8 +260,39 @@ fun GroupsScreen(
             onSetTrackCover = onSetTrackCover,
             onClearTrackCover = onClearTrackCover,
             onSetTracksAlbum = onSetTracksAlbum,
+            initialSearch = songSearch,
             writeStates = writeStates,
-            onDismiss = { songGroup = null },
+            onDismiss = {
+                songGroup = null
+                songSearch = ""
+            },
+        )
+    }
+
+    clearCoverTarget?.let { group ->
+        AlertDialog(
+            onDismissRequest = { clearCoverTarget = null },
+            title = { Text("清除本组封面选择？") },
+            text = {
+                Text(
+                    "只会清除「${group.displayName}」在工具里选择或自动匹配的封面，不会删除音频文件里原有的封面。清除后写入歌手/专辑时会跳过封面。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearGroupCover(group.key)
+                        clearCoverTarget = null
+                    }
+                ) {
+                    Text("清除封面")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearCoverTarget = null }) {
+                    Text("取消")
+                }
+            },
         )
     }
 
@@ -285,6 +351,7 @@ fun GroupsScreen(
     if (showImportAudio) {
         BilibiliImportDialog(
             root = ui.root,
+            writeAlbum = ui.writeAlbum,
             onImport = onImportBilibiliAudio,
             onDismiss = { showImportAudio = false },
         )
@@ -425,6 +492,67 @@ private fun HeaderCard(ui: UiState, onChangeFolder: () -> Unit) {
 }
 
 @Composable
+private fun SearchCard(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    groupCount: Int,
+    trackCount: Int,
+    hasQuery: Boolean,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("搜索歌曲或歌手") },
+                placeholder = { Text("歌名、文件名、歌手、专辑，空格分隔多个关键词") },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                        }
+                    }
+                },
+                singleLine = true,
+            )
+            if (hasQuery) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "找到 $groupCount 位歌手 · $trackCount 首歌曲",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun matchesTrackSearch(group: ArtistGroup, track: Track, query: String): Boolean =
+    AudioSearch.matches(
+        query,
+        group.displayName,
+        track.title,
+        track.file.name,
+        track.albumFor(group.album, group.albumExplicit),
+    )
+
+private fun matchesGroupSearch(group: ArtistGroup, query: String): Boolean {
+    if (query.isBlank()) return true
+    if (AudioSearch.matches(query, group.displayName)) return true
+    return group.tracks.any { matchesTrackSearch(group, it, query) }
+}
+
+@Composable
 private fun OptionsCard(
     ui: UiState,
     onToggleWriteTitle: (Boolean) -> Unit,
@@ -455,8 +583,8 @@ private fun OptionsCard(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
             OptionSwitch(
-                title = "同时写入专辑",
-                subtitle = "默认“投稿”；歌手卡片或单曲里可以改写",
+                title = "改写原专辑名",
+                subtitle = "开启后写入歌手卡片/单曲里的专辑；关闭则保留文件原有专辑",
                 checked = ui.writeAlbum,
                 onCheckedChange = onToggleWriteAlbum,
             )
@@ -798,12 +926,14 @@ private fun OptionSwitch(
 private fun GroupCard(
     group: ArtistGroup,
     onPickCover: () -> Unit,
+    onClearCover: () -> Unit,
     onPickBilibiliCover: () -> Unit,
     onRename: () -> Unit,
     onRenameFiles: () -> Unit,
     onEditAlbum: () -> Unit,
     onShowSongs: () -> Unit,
     onManageFolders: () -> Unit,
+    searchQuery: String,
     writeStates: Map<String, TrackWriteResult>,
 ) {
     val successCount = group.tracks.count {
@@ -811,6 +941,16 @@ private fun GroupCard(
     }
     val failedCount = group.tracks.count {
         writeStates[it.file.absolutePath]?.state == TrackWriteState.FAILED
+    }
+    val matchingTracks = if (searchQuery.isBlank()) {
+        emptyList()
+    } else {
+        group.tracks.filter { matchesTrackSearch(group, it, searchQuery) }
+    }
+    val previewTracks = if (searchQuery.isBlank()) {
+        group.tracks.take(3)
+    } else {
+        matchingTracks.take(3)
     }
     Card(
         modifier = Modifier
@@ -914,7 +1054,12 @@ private fun GroupCard(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    group.tracks.take(3).joinToString(" · ") { it.title },
+                    if (searchQuery.isNotBlank() && matchingTracks.isNotEmpty()) {
+                        "匹配 ${matchingTracks.size} 首 · " +
+                            previewTracks.joinToString(" · ") { it.title }
+                    } else {
+                        previewTracks.joinToString(" · ") { it.title }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -936,6 +1081,14 @@ private fun GroupCard(
                         contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
                         Text("B站封面")
+                    }
+                    if (group.cover != null) {
+                        TextButton(
+                            onClick = onClearCover,
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                        ) {
+                            Text("清除封面")
+                        }
                     }
                     if (group.displayName != "未知歌手") {
                         TextButton(
@@ -1127,18 +1280,21 @@ private fun SongListDialog(
     onSetTrackCover: (Track, ByteArray) -> Unit,
     onClearTrackCover: (Track) -> Unit,
     onSetTracksAlbum: (List<Track>, String) -> Unit,
+    initialSearch: String,
     writeStates: Map<String, TrackWriteResult>,
     onDismiss: () -> Unit,
 ) {
     var editingTrack by remember { mutableStateOf<Track?>(null) }
     var filter by remember { mutableStateOf(WriteFilter.ALL) }
+    var searchQuery by remember(group.key, initialSearch) { mutableStateOf(initialSearch) }
 
     val writtenCount = group.tracks.count { isWritten(writeStates[it.file.absolutePath]) }
-    val visibleTracks = when (filter) {
+    val statusTracks = when (filter) {
         WriteFilter.ALL -> group.tracks.toList()
         WriteFilter.WRITTEN -> group.tracks.filter { isWritten(writeStates[it.file.absolutePath]) }
         WriteFilter.UNWRITTEN -> group.tracks.filterNot { isWritten(writeStates[it.file.absolutePath]) }
     }
+    val visibleTracks = statusTracks.filter { matchesTrackSearch(group, it, searchQuery) }
     val visibleSet = visibleTracks.toSet()
 
     LaunchedEffect(group.tracks.isEmpty()) {
@@ -1206,6 +1362,27 @@ private fun SongListDialog(
                     }
                 }
 
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    label = { Text("搜索本组歌曲") },
+                    placeholder = { Text("歌名、文件名或专辑") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1258,10 +1435,10 @@ private fun SongListDialog(
                     if (visibleTracks.isEmpty()) {
                         item(key = "empty-filter") {
                             Text(
-                                if (filter == WriteFilter.WRITTEN) {
-                                    "还没有已写入的歌曲"
-                                } else {
-                                    "没有未写入的歌曲"
+                                when {
+                                    searchQuery.isNotBlank() -> "没有找到匹配的歌曲"
+                                    filter == WriteFilter.WRITTEN -> "还没有已写入的歌曲"
+                                    else -> "没有未写入的歌曲"
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1388,6 +1565,7 @@ private fun FileRenameDialog(
 @Composable
 private fun BilibiliImportDialog(
     root: File?,
+    writeAlbum: Boolean,
     onImport: suspend (BilibiliImportRequest) -> Result<File>,
     onDismiss: () -> Unit,
 ) {
@@ -1479,15 +1657,30 @@ private fun BilibiliImportDialog(
                         enabled = !importing,
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = album,
-                        onValueChange = { album = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("专辑名") },
-                        placeholder = { Text(DEFAULT_ALBUM) },
-                        singleLine = true,
-                        enabled = !importing,
-                    )
+                    if (writeAlbum) {
+                        OutlinedTextField(
+                            value = album,
+                            onValueChange = { album = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("专辑名") },
+                            placeholder = { Text(DEFAULT_ALBUM) },
+                            singleLine = true,
+                            enabled = !importing,
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                "全局已关闭「改写原专辑名」：这次导入不会写入专辑标签。",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "会优先保存到同名歌手的现有文件夹，否则保存到当前音乐文件夹。文件名使用「歌手名 - 歌曲名.m4a」，同名自动加 (2)。",

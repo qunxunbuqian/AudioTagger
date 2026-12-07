@@ -13,8 +13,8 @@ android {
         applicationId = "com.yangzhen.audiotagger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 13
+        versionName = "2.2"
         vectorDrawables { useSupportLibrary = true }
     }
 

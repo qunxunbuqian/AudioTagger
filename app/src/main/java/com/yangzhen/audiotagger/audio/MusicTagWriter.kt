@@ -2,6 +2,8 @@ package com.yangzhen.audiotagger.audio
 
 import com.yangzhen.audiotagger.util.Mp4Container
 import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.audio.wav.WavOptions
+import org.jaudiotagger.audio.wav.WavSaveOptions
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.TagOptionSingleton
 import org.jaudiotagger.tag.images.ArtworkFactory
@@ -32,7 +34,11 @@ object MusicTagWriter {
     private val MP4_EXTENSIONS = setOf("m4a", "m4b", "mp4")
 
     fun configureLogging() {
-        TagOptionSingleton.getInstance().isAndroid = true
+        TagOptionSingleton.getInstance().apply {
+            isAndroid = true
+            wavOptions = WavOptions.READ_ID3_UNLESS_ONLY_INFO_AND_SYNC
+            wavSaveOptions = WavSaveOptions.SAVE_BOTH_AND_SYNC
+        }
         Logger.getLogger("org.jaudiotagger").apply {
             level = Level.WARNING
             handlers?.forEach { it.level = Level.WARNING }
@@ -358,7 +364,50 @@ object MusicTagWriter {
         }
 
         audioFile.commit()
+        verifyWrittenTags(
+            file, artist, album, title, coverJpeg, writeTitle, writeAlbum,
+        )?.let { reason -> return Outcome(Status.FAILED, reason) }
         return Outcome(Status.SUCCESS)
+    }
+
+    private fun verifyWrittenTags(
+        file: File,
+        artist: String,
+        album: String,
+        title: String,
+        coverJpeg: ByteArray?,
+        writeTitle: Boolean,
+        writeAlbum: Boolean,
+    ): String? {
+        if (file.extension.lowercase(Locale.ROOT) != "wav") return null
+        val tag = try {
+            AudioFileIO.read(file).tag
+        } catch (t: Throwable) {
+            return "WAV 标签回读失败：${reasonOf(t)}"
+        } ?: return "WAV 写入后没有读到标签"
+
+        if (!tag.getFirst(FieldKey.ARTIST).orEmpty().equals(artist, ignoreCase = true)) {
+            return "WAV 写入后歌手标签没有保存"
+        }
+        if (!tag.getFirst(FieldKey.ALBUM_ARTIST).orEmpty()
+                .equals(artist, ignoreCase = true)
+        ) {
+            return "WAV 写入后专辑艺术家标签没有保存"
+        }
+        if (writeAlbum && album.isNotBlank() &&
+            !tag.getFirst(FieldKey.ALBUM).orEmpty().equals(album, ignoreCase = true)
+        ) {
+            return "WAV 写入后专辑标签没有保存"
+        }
+        if (writeTitle && title.isNotBlank() &&
+            !tag.getFirst(FieldKey.TITLE).orEmpty().equals(title, ignoreCase = true)
+        ) {
+            return "WAV 写入后歌名标签没有保存"
+        }
+        if (coverJpeg != null && coverJpeg.isNotEmpty() && tag.getFirstArtwork() == null) {
+            return "WAV 写入后封面没有保存"
+        }
+        return null
     }
 
     private fun uniqueM4aTarget(file: File): File {
